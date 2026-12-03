@@ -165,6 +165,7 @@ UNIT
   sleep 2
   configure_first_admin
   if [[ "$MODE" == "nonipv4" ]]; then
+    systemctl disable --now omcp-tunnel.service 2>/dev/null || true
     start_tunnel
   else
     stop_tunnel
@@ -173,7 +174,6 @@ UNIT
   echo "OMCP service status:"
   systemctl --no-pager --full status omcp || true
   echo "First-run Admin setup: sudo journalctl -u omcp -n 80 --no-pager"
-  if [[ "$MODE" == "nonipv4" ]]; then echo "Tunnel URL/log: sudo tail -n 40 /var/lib/omcp/tunnl.log"; fi
 else
   echo "systemd is not usable (state: ${SYSTEMD_STATE:-unavailable}); using background-process mode."
   if [[ -f "$DATA/agent.pid" ]] && kill -0 "$(cat "$DATA/agent.pid")" 2>/dev/null; then
@@ -204,12 +204,6 @@ else
 fi
 echo
 echo "OMCP panel listener: http://127.0.0.1:8765"
-if [[ "$MODE" == "nonipv4" ]]; then echo "Panel is bound to localhost. tunnl.gg HTTPS tunnel reconnects automatically using a persistent SSH identity."; else echo "IPv4 mode selected. No panel tunnel is started."; fi
-echo "OpenJDK 21 was installed. Verify with: java -version"
-echo "Cloud Shell sessions are temporary; processes and files may be lost when the session ends."
-if [[ "$MODE" == "nonipv4" ]]; then echo "Free tunnl.gg links have a 2-hour idle timeout and a 24-hour maximum session; automatic reconnect reuses the same SSH-key URL."; fi 
-if [[ "$MODE" == "nonipv4" ]]; then echo "This tunnel is for the panel's HTTPS URL only; Minecraft servers still need a separate TCP relay."; fi
-
 if [[ "$MODE" == "nonipv4" ]]; then
   echo "Panel is bound to localhost. tunnl.gg runs using the requested SSH reverse-forward command."
   echo "Tunnel log: sudo tail -n 80 $DATA/tunnel.log"
