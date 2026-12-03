@@ -187,7 +187,7 @@ tunnel_menu(){
         if [[ -s /var/lib/omcp/tunnel.pid ]]; then
           pid="$(cat /var/lib/omcp/tunnel.pid 2>/dev/null || true)"
           if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
-            cmd="$(tr '\\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+            cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
             [[ "$cmd" == *"proxy.tunnl.gg"* ]] && kill "$pid" 2>/dev/null || true
           fi
         fi
@@ -200,7 +200,7 @@ tunnel_menu(){
         for _ in {1..90}; do
           url="$(grep -Eo 'https?://[A-Za-z0-9.-]+(:[0-9]+)?' /var/lib/omcp/tunnel.log 2>/dev/null | head -n 1 || true)"
           if [[ "$url" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
-            printf '%s\\n' "$url" >/var/lib/omcp/panel-url
+            printf '%s\n' "$url" >/var/lib/omcp/panel-url
             chown omcp:omcp /var/lib/omcp/panel-url
             chmod 0640 /var/lib/omcp/panel-url
             echo "OMCP PANEL LINK IS HERE: $url"
