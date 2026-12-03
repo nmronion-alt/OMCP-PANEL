@@ -52,35 +52,52 @@ python3 -m py_compile "$APP/omcp_agent.py"
 chown root:omcp "$APP/omcp_agent.py" "$APP/index.html" "$APP/admin/"*
 chmod 0640 "$APP/omcp_agent.py" "$APP/index.html" "$APP/admin/"*
 
-if [[ "$MODE" == "nonipv4" ]]; then
-# Keep one SSH identity so tunnl.gg can return the same free stable URL after reconnects.
-install -d -o omcp -g omcp -m 0700 "$DATA/.ssh"
-if [[ ! -s "$DATA/.ssh/id_ed25519" ]]; then
-  runuser -u omcp -- ssh-keygen -q -t ed25519 -N "" -f "$DATA/.ssh/id_ed25519"
-fi
-cat >"$APP/run-tunnel.sh" <<'TUNNEL'
-#!/usr/bin/env bash
-set +e
-while true; do
-  /usr/bin/ssh -n -T -i /var/lib/omcp/.ssh/id_ed25519 \
-    -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
-    -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
-    -o ExitOnForwardFailure=yes -R 80:localhost:8765 \
-    stable@proxy.tunnl.gg output=json 2>&1 | /usr/bin/tee -a /var/lib/omcp/tunnl.log | while IFS= read -r line; do
-      url="$(printf '%s' "$line" | /usr/bin/python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("url","") if d.get("event")=="tunnel" else "")' 2>/dev/null || true)"
-      if [[ "$url" =~ ^https://[A-Za-z0-9.-]+\.tunnl\.gg$ ]]; then
-        printf '%s\n' "$url" >/var/lib/omcp/panel-url.tmp
-        chmod 0640 /var/lib/omcp/panel-url.tmp
-        mv /var/lib/omcp/panel-url.tmp /var/lib/omcp/panel-url
-      fi
-    done
-  sleep 5
-done
-TUNNEL
-chmod 0750 "$APP/run-tunnel.sh"
-chown root:omcp "$APP/run-tunnel.sh"
-
-fi
+start_tunnel() {
+  [[ "$MODE" == "nonipv4" ]] || return 0
+  install -d -o omcp -g omcp -m 0750 "$DATA"
+  if [[ -s "$DATA/tunnel.pid" ]]; then
+    old_pid="$(cat "$DATA/tunnel.pid" 2>/dev/null || true)"
+    if [[ "$old_pid" =~ ^[0-9]+$ ]] && kill -0 "$old_pid" 2>/dev/null; then
+      old_cmd="$(tr '\0' ' ' <"/proc/$old_pid/cmdline" 2>/dev/null || true)"
+      [[ "$old_cmd" == *"proxy.tunnl.gg"* ]] && kill "$old_pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$DATA/tunnel.pid" "$DATA/panel-url" "$DATA/panel-url.tmp"
+  : >"$DATA/tunnel.log"
+  chown omcp:omcp "$DATA/tunnel.log"
+  runuser -u omcp -- bash -c 'nohup ssh -t -R 80:localhost:8765 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=accept-new proxy.tunnl.gg > /var/lib/omcp/tunnel.log 2>&1 < /dev/null & echo $! > /var/lib/omcp/tunnel.pid'
+  echo "Starting tunnl.gg reverse tunnel..."
+  for _ in {1..90}; do
+    PANEL_URL="$(grep -Eo 'https?://[A-Za-z0-9.-]+(:[0-9]+)?' "$DATA/tunnel.log" 2>/dev/null | head -n 1 || true)"
+    if [[ "$PANEL_URL" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+      printf '%s\n' "$PANEL_URL" >"$DATA/panel-url.tmp"
+      chown omcp:omcp "$DATA/panel-url.tmp"
+      chmod 0640 "$DATA/panel-url.tmp"
+      mv -f "$DATA/panel-url.tmp" "$DATA/panel-url"
+      echo
+      echo "=================================================="
+      echo "OMCP PANEL LINK IS HERE: $PANEL_URL"
+      echo "=================================================="
+      return 0
+    fi
+    if [[ -s "$DATA/tunnel.pid" ]] && ! kill -0 "$(cat "$DATA/tunnel.pid")" 2>/dev/null; then break; fi
+    sleep 1
+  done
+  echo "ERROR: tunnl.gg did not provide a public URL."
+  echo "Tunnel log: sudo tail -n 80 $DATA/tunnel.log"
+  return 1
+}
+stop_tunnel() {
+  if [[ -s "$DATA/tunnel.pid" ]]; then
+    local pid cmd
+    pid="$(cat "$DATA/tunnel.pid" 2>/dev/null || true)"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+      cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+      [[ "$cmd" == *"proxy.tunnl.gg"* ]] && kill "$pid" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$DATA/tunnel.pid"
+}
 
 # Ask for the first administrator during an interactive install. Existing accounts are never overwritten.
 configure_first_admin() {
@@ -148,42 +165,15 @@ UNIT
   sleep 2
   configure_first_admin
   if [[ "$MODE" == "nonipv4" ]]; then
-  cat >/etc/systemd/system/omcp-tunnel.service <<'TUNNEL'
-[Unit]
-Description=OMCP stable HTTPS tunnel via tunnl.gg
-After=network-online.target omcp.service
-Wants=network-online.target
-[Service]
-Type=simple
-User=omcp
-Group=omcp
-ExecStart=/opt/omcp/run-tunnel.sh
-Restart=always
-RestartSec=3
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/omcp
-UMask=0027
-[Install]
-WantedBy=multi-user.target
-TUNNEL
-  systemctl daemon-reload
-  systemctl enable omcp-tunnel.service
-  if systemctl is-active --quiet omcp-tunnel.service; then
-    systemctl restart omcp-tunnel.service
+    systemctl disable --now omcp-tunnel.service 2>/dev/null || true
+    start_tunnel
   else
-    systemctl start omcp-tunnel.service
-  fi
-  sleep 2
-  else
+    stop_tunnel
     systemctl disable --now omcp-tunnel.service 2>/dev/null || true
   fi
   echo "OMCP service status:"
   systemctl --no-pager --full status omcp || true
   echo "First-run Admin setup: sudo journalctl -u omcp -n 80 --no-pager"
-  if [[ "$MODE" == "nonipv4" ]]; then echo "Tunnel URL/log: sudo tail -n 40 /var/lib/omcp/tunnl.log"; fi
 else
   echo "systemd is not usable (state: ${SYSTEMD_STATE:-unavailable}); using background-process mode."
   if [[ -f "$DATA/agent.pid" ]] && kill -0 "$(cat "$DATA/agent.pid")" 2>/dev/null; then
@@ -205,54 +195,22 @@ else
   fi
   echo "First-run Admin setup / startup log: sudo cat $DATA/agent.log"
   if [[ "$MODE" == "nonipv4" ]]; then
-    if [[ -f "$DATA/tunnel.pid" ]] && kill -0 "$(cat "$DATA/tunnel.pid")" 2>/dev/null; then kill "$(cat "$DATA/tunnel.pid")" 2>/dev/null || true; fi
-    runuser -u omcp -- sh -c 'nohup /opt/omcp/run-tunnel.sh </dev/null >/dev/null 2>&1 & echo $! >/var/lib/omcp/tunnel.pid'
-    sleep 3
-    echo "tunnl.gg URL/log: sudo tail -n 40 $DATA/tunnl.log"
-    echo "Stop this no-systemd tunnel: sudo kill \$(cat $DATA/tunnel.pid)"
+    start_tunnel
+    echo "Stop this tunnel: sudo kill \$(cat $DATA/tunnel.pid)"
   else
-    if [[ -f "$DATA/tunnel.pid" ]] && kill -0 "$(cat "$DATA/tunnel.pid")" 2>/dev/null; then kill "$(cat "$DATA/tunnel.pid")" 2>/dev/null || true; fi
-    rm -f "$DATA/tunnel.pid"
+    stop_tunnel
   fi
   echo "Stop this no-systemd panel: sudo kill \$(cat $DATA/agent.pid)"
 fi
 echo
 echo "OMCP panel listener: http://127.0.0.1:8765"
-if [[ "$MODE" == "nonipv4" ]]; then echo "Panel is bound to localhost. tunnl.gg HTTPS tunnel reconnects automatically using a persistent SSH identity."; else echo "IPv4 mode selected. No panel tunnel is started."; fi
+if [[ "$MODE" == "nonipv4" ]]; then
+  echo "Panel is bound to localhost. tunnl.gg runs using the requested SSH reverse-forward command."
+  echo "Tunnel log: sudo tail -n 80 $DATA/tunnel.log"
+  echo "Tunnel PID: sudo cat $DATA/tunnel.pid"
+  echo "This tunnel is for the panel HTTPS URL only; Minecraft servers need a separate TCP relay."
+else
+  echo "IPv4 mode selected. No panel tunnel is started."
+fi
 echo "OpenJDK 21 was installed. Verify with: java -version"
 echo "Cloud Shell sessions are temporary; processes and files may be lost when the session ends."
-if [[ "$MODE" == "nonipv4" ]]; then echo "Free tunnl.gg links have a 2-hour idle timeout and a 24-hour maximum session; automatic reconnect reuses the same SSH-key URL."; fi 
-if [[ "$MODE" == "nonipv4" ]]; then echo "This tunnel is for the panel's HTTPS URL only; Minecraft servers still need a separate TCP relay."; fi
-
-echo
-if [[ "$MODE" == "ipv4" ]]; then
-  echo "IPv4 mode: panel URL will be configured by the installer menu."
-else
-echo "Waiting for the OMCP HTTPS URL (up to 90 seconds)..."
-PANEL_URL=""
-for _ in {1..120}; do
-  if [[ -s "$DATA/panel-url" ]]; then
-    PANEL_URL="$(tr -d '\r\n' <"$DATA/panel-url")"
-    if [[ "$PANEL_URL" =~ ^https://[A-Za-z0-9.-]+\.tunnl\.gg$ ]]; then break; fi
-    PANEL_URL=""
-  fi
-  sleep 1
-done
-if [[ -n "$PANEL_URL" ]]; then
-  echo "=================================================="
-  echo "OMCP PANEL URL: $PANEL_URL"
-  echo "=================================================="
-else
-  echo "ERROR: OMCP installed, but no public tunnel URL was received."
-  echo "Check: sudo tail -n 80 /var/lib/omcp/tunnl.log"
-  echo "Check API: curl -sS http://127.0.0.1:8765/api/health"
-  if [[ -f /etc/systemd/system/omcp-tunnel.service ]]; then
-    echo "Tunnel service: sudo systemctl status omcp-tunnel --no-pager"
-  else
-    echo "Tunnel process: sudo ps -ef | grep '[s]sh.*proxy.tunnl.gg'"
-  fi
-  exit 1
-fi
-
-
-fi

@@ -173,18 +173,50 @@ PY
   echo "DNS A record must point to VPS IPv4: $public_ip"
 }
 tunnel_menu(){
+  local choice pid cmd url
   while true; do
     section "NON-IPv4 TUNNEL MANAGEMENT"
     option 1 "Restart panel tunnel"
     option 2 "Show panel URL"
     option 3 "Show tunnel status / log"
     option 0 "Back"
-    printf "\n  ${BOLD}${GREEN}➜ Enter option:${RESET} "
-    read -r x
-    case "$x" in
-      1) if systemctl list-unit-files 2>/dev/null | grep -q '^omcp-tunnel.service'; then systemctl restart omcp-tunnel; else echo "No systemd tunnel service found."; fi ;;
+    printf "\\n  ${BOLD}${GREEN}➜ Enter option:${RESET} "
+    read -r choice
+    case "$choice" in
+      1)
+        if [[ -s /var/lib/omcp/tunnel.pid ]]; then
+          pid="$(cat /var/lib/omcp/tunnel.pid 2>/dev/null || true)"
+          if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+            cmd="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+            [[ "$cmd" == *"proxy.tunnl.gg"* ]] && kill "$pid" 2>/dev/null || true
+          fi
+        fi
+        rm -f /var/lib/omcp/panel-url
+        : >/var/lib/omcp/tunnel.log
+        chown omcp:omcp /var/lib/omcp/tunnel.log
+        runuser -u omcp -- bash -c 'nohup ssh -t -R 80:localhost:8765 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=accept-new proxy.tunnl.gg > /var/lib/omcp/tunnel.log 2>&1 < /dev/null & echo $! > /var/lib/omcp/tunnel.pid'
+        echo "Waiting for tunnl.gg URL..."
+        url=""
+        for _ in {1..90}; do
+          url="$(grep -Eo 'https?://[A-Za-z0-9.-]+(:[0-9]+)?' /var/lib/omcp/tunnel.log 2>/dev/null | head -n 1 || true)"
+          if [[ "$url" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
+            printf '%s\n' "$url" >/var/lib/omcp/panel-url
+            chown omcp:omcp /var/lib/omcp/panel-url
+            chmod 0640 /var/lib/omcp/panel-url
+            echo "OMCP PANEL LINK IS HERE: $url"
+            break
+          fi
+          pid="$(cat /var/lib/omcp/tunnel.pid 2>/dev/null || true)"
+          [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || break
+          sleep 1
+        done
+        [[ -n "$url" ]] || { echo "No URL received. Check: sudo tail -n 80 /var/lib/omcp/tunnel.log"; }
+        ;;
       2) cat /var/lib/omcp/panel-url 2>/dev/null || echo "No public URL saved yet." ;;
-      3) systemctl status omcp-tunnel --no-pager 2>/dev/null || true; tail -n 50 /var/lib/omcp/tunnl.log 2>/dev/null || true ;;
+      3)
+        if [[ -s /var/lib/omcp/tunnel.pid ]] && kill -0 "$(cat /var/lib/omcp/tunnel.pid)" 2>/dev/null; then echo "Tunnel process: RUNNING (PID $(cat /var/lib/omcp/tunnel.pid))"; else echo "Tunnel process: STOPPED"; fi
+        tail -n 50 /var/lib/omcp/tunnel.log 2>/dev/null || true
+        ;;
       0) return ;;
       *) echo "Invalid option." ;;
     esac
