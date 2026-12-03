@@ -163,7 +163,8 @@ UNIT
   systemctl enable omcp
   if systemctl is-active --quiet omcp; then systemctl restart omcp; else systemctl start omcp; fi
   sleep 2
-  configure_first_admin
+  # Publish the Non-IPv4 panel URL immediately after the agent starts.
+  # Do not make URL availability wait for the optional first-admin prompt.
   if [[ "$MODE" == "nonipv4" ]]; then
     systemctl disable --now omcp-tunnel.service 2>/dev/null || true
     start_tunnel
@@ -171,6 +172,7 @@ UNIT
     stop_tunnel
     systemctl disable --now omcp-tunnel.service 2>/dev/null || true
   fi
+  configure_first_admin
   echo "OMCP service status:"
   systemctl --no-pager --full status omcp || true
   echo "First-run Admin setup: sudo journalctl -u omcp -n 80 --no-pager"
@@ -187,6 +189,13 @@ else
   sleep 2
   if [[ -f "$DATA/agent.pid" ]] && kill -0 "$(cat "$DATA/agent.pid")" 2>/dev/null; then
     echo "OMCP background process started (PID $(cat "$DATA/agent.pid"))."
+    # Start the public tunnel before prompting for optional first-admin setup.
+    if [[ "$MODE" == "nonipv4" ]]; then
+      start_tunnel
+      echo "Stop this tunnel: sudo kill \$(cat $DATA/tunnel.pid)"
+    else
+      stop_tunnel
+    fi
     configure_first_admin
   else
     echo "OMCP did not start. Recent log:"
@@ -194,12 +203,6 @@ else
     exit 1
   fi
   echo "First-run Admin setup / startup log: sudo cat $DATA/agent.log"
-  if [[ "$MODE" == "nonipv4" ]]; then
-    start_tunnel
-    echo "Stop this tunnel: sudo kill \$(cat $DATA/tunnel.pid)"
-  else
-    stop_tunnel
-  fi
   echo "Stop this no-systemd panel: sudo kill \$(cat $DATA/agent.pid)"
 fi
 echo
